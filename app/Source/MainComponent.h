@@ -22,6 +22,7 @@
 #include <meterbar/PinSource.hpp>       // v0.28.7: pinned-app source watch machine (pure core)
 #include <meterbar/CloseSave.hpp>       // v0.28.8: close-save state comparison (pure core)
 #include <meterbar/DockDiag.hpp>        // v0.28.15: dock diagnostic record format (pure core; DIAGNOSTIC BUILD)
+#include <meterbar/AutoTrim.hpp>        // v0.30.0: Auto Trim level-matcher (pure core)
 
 // v0.15: draggable divider between two adjacent modules. Dragging adjusts
 // the pair's PresetState::moduleFlex weights (their sum is preserved, so
@@ -296,6 +297,16 @@ private:
     // or preset change shows here), never a second variable.
     juce::Label trimLabel_;
     juce::Slider trimSlider_;
+    // v0.30.0: the AUTO toggle in the bar's trim cluster — a third
+    // surface for the same state (PresetState::autoTrimEnabled the
+    // Settings toggle writes). The frame timer mirrors state ->
+    // button like the slider mirror above; the button's own click
+    // writes the state. The matcher itself is the pure core
+    // controller, stepped in timerCallback while Auto is on.
+    juce::TextButton trimAutoBtn_;
+    meterbar::AutoTrimController autoTrim_;
+    juce::int64 lastAutoTrimMs_ = 0;   // dt source for the matcher (0 = disarmed)
+    bool autoTrimWasOn_ = false;       // rising-edge detector: a fresh enable resets the matcher
     std::vector<std::unique_ptr<ModuleView>> modules;
     std::vector<std::unique_ptr<ModuleSplitter>> splitters; // v0.15: one per gap (modules + mascot cell, max 6)
     MascotView mascot;                                      // v0.16: Anime-only, docked after the last module

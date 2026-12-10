@@ -78,6 +78,7 @@ inline bool sameState(const PresetState& a, const PresetState& b) {
         && a.outputDeviceName == b.outputDeviceName
         && a.outputDeviceId == b.outputDeviceId
         && a.trimDb == b.trimDb
+        && a.autoTrimEnabled == b.autoTrimEnabled // v0.30.0
         && a.routingPair == b.routingPair
         && a.routingCh1 == b.routingCh1
         && a.routingCh2 == b.routingCh2

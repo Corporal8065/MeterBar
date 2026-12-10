@@ -42,7 +42,8 @@ inline juce::var toVar(const meterbar::PresetState& s) {
     set("pinnedExe", juce::String(s.pinnedExe)); // v0.28.7: the pinned app's exe name ("" = no pin)
     set("outputDevice", juce::String(s.outputDeviceName));
     set("outputDeviceId", juce::String(s.outputDeviceId)); // v0.13
-    set("trimDb", s.trimDb); set("routingPair", s.routingPair); set("routingCh1", s.routingCh1); set("routingCh2", s.routingCh2);
+    set("trimDb", s.trimDb); set("autoTrim", s.autoTrimEnabled); // v0.30.0: Auto Trim opt-in rides beside the trim it steers
+    set("routingPair", s.routingPair); set("routingCh1", s.routingCh1); set("routingCh2", s.routingCh2);
     set("vsync", s.vsync); set("fps", s.fpsLimit);
     set("perfMode", s.performanceMode); // v0.28.2: 0 Full / 1 Low-End / 2 Auto
     set("pinned", s.pinned); set("stick", s.stick); set("showToolbar", s.showToolbar); set("showHint", s.showRepositionHint);
@@ -101,7 +102,8 @@ inline meterbar::PresetState fromVar(const juce::var& v, const meterbar::PresetS
     s.pinnedExe = g("pinnedExe").toString().toStdString(); // v0.28.7 (absent in old presets -> no pin)
     s.outputDeviceName = g("outputDevice").toString().toStdString();
     s.outputDeviceId = g("outputDeviceId").toString().toStdString(); // v0.13 (absent in old presets -> name fallback still works)
-    s.trimDb = gf("trimDb", s.trimDb); s.routingPair = gi("routingPair", s.routingPair);
+    s.trimDb = gf("trimDb", s.trimDb); s.autoTrimEnabled = gb("autoTrim", s.autoTrimEnabled); // v0.30.0 (absent in old presets -> the state's own default, OFF)
+    s.routingPair = gi("routingPair", s.routingPair);
     s.routingCh1 = gi("routingCh1", s.routingCh1); s.routingCh2 = gi("routingCh2", s.routingCh2);
     s.vsync = gb("vsync", s.vsync); s.fpsLimit = gi("fps", s.fpsLimit);
     { int pm = gi("perfMode", s.performanceMode); s.performanceMode = pm < 0 ? 0 : pm > 2 ? 0 : pm; } // v0.28.2 (absent in old presets -> Full; out-of-range -> Full)

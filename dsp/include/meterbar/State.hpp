@@ -110,6 +110,7 @@ struct PresetState {
     std::string outputDeviceName;          // chosen OUTPUT device (source = System Loopback captures THIS device)
     std::string outputDeviceId;            // v0.13: WASAPI endpoint ID of the chosen output — loopback keys on THIS, name is display/fallback
     float trimDb = 27.0f;              // -48..+48 since v0.20.3 (was -24..+24; v0.17 recipe: +10.18 dB exactly; v0.28.0 recipe: +27 dB, Jackson's word 2026-11-02)
+    bool autoTrimEnabled = false;      // v0.30.0 (APPENDED beside trimDb): Auto Trim — the core AutoTrimController steers trimDb to centre the short-term LUFS on -14 and then HOLDS (Jackson, 2026-12-10). DEFAULT OFF: strictly opt-in, unlike the trim recipe it never applies itself unasked. A saved autoTrim loads over this and is never rewritten by it. Any manual trim drag (bar or Settings slider) turns it OFF — manual always wins.
     int routingPair = 0;               // stereo pair index
     int routingCh1 = 0, routingCh2 = 1;
     // Performance (§7)

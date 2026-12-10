@@ -35,6 +35,7 @@
 #include "../dsp/include/meterbar/PinSource.hpp" // v0.28.7
 #include "../dsp/include/meterbar/CloseSave.hpp" // v0.28.8
 #include "../dsp/include/meterbar/DockDiag.hpp" // v0.28.15
+#include "../dsp/include/meterbar/AutoTrim.hpp" // v0.30.0
 static int failures = 0, checks = 0;
 #define CHECK(cond) do{ ++checks; if(!(cond)){ ++failures; std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);} else { std::printf("ok   %s\n", #cond);} }while(0)
 int main() {
@@ -3621,7 +3622,7 @@ int main() {
             CHECK(ssA.find("RegisterWindowMessageW(L\"TaskbarCreated\")") != std::string::npos);
             CHECK(ssA.find("reregisterAfterShellRestart") != std::string::npos);
             // the version source of truth moved
-            CHECK(cmA.find("project(MeterBar VERSION 0.29.0") != std::string::npos);
+            CHECK(cmA.find("project(MeterBar VERSION 0.30.0") != std::string::npos);
         }
     }
 
@@ -3740,7 +3741,7 @@ int main() {
             // S1-B guard: remote link applies yield while stuck.
             CHECK(mcB.find("if (engine.state.stick) return;") != std::string::npos);
             // the version source of truth moved
-            CHECK(cmB.find("project(MeterBar VERSION 0.29.0") != std::string::npos);
+            CHECK(cmB.find("project(MeterBar VERSION 0.30.0") != std::string::npos);
         }
     }
 
@@ -4198,6 +4199,149 @@ int main() {
                 CHECK(mcH.find("frame.waveMin1 = waveHist.min1()") != std::string::npos);
                 CHECK(mvH.find("waveformColumnSpan") != std::string::npos);
                 CHECK(mvH.find("data->pulseEnv") != std::string::npos);
+            }
+        }
+    }
+
+    {
+        // --- v0.30.0: Auto Trim (core) — find the right trim, then
+        // HOLD it (Jackson, 2026-12-10: "it tries to get the correct
+        // amount of trim for it without changing — ah perfect").
+        using AT = AutoTrimController;
+        // The named constants ARE the design; pin them so a retune
+        // is a deliberate, visible act.
+        CHECK(AT::kTargetLufs == -14.0);
+        CHECK(AT::kDeadbandDb == 1.5);
+        CHECK(AT::kSlewDbPerSec == 1.0);
+        CHECK(AT::kConfirmSec == 2.0);
+        CHECK(AT::kSilenceLufs == -50.0);
+        CHECK(AT::kTrimMinDb == -48.0 && AT::kTrimMaxDb == 48.0);
+        {
+            // The setting itself: recipe default OFF (opt-in), and
+            // the close-save dirty check sees a toggle change.
+            PresetState dflt;
+            CHECK(dflt.autoTrimEnabled == false);
+            PresetState other = dflt; other.autoTrimEnabled = true;
+            CHECK(!sameState(dflt, other));
+            CHECK(sameState(dflt, dflt));
+        }
+        {
+            // Convergence from BELOW (quiet source): feedback sim —
+            // the observed post-trim level is source + trim. From
+            // -26 LUFS at trim 0 the matcher must climb ~+11 dB and
+            // land inside the deadband around -14...
+            AT c; double trim = 0; const double src = -26.0;
+            for (int i = 0; i < 600; ++i) trim = c.update(src + trim, trim, 0.1);
+            CHECK(std::abs((src + trim) - AT::kTargetLufs) <= AT::kDeadbandDb + 1e-9);
+            CHECK(trim > 9.0);
+            // ...and then HOLD: bit-identical for 30 more seconds.
+            bool held = true;
+            for (int i = 0; i < 300; ++i) { if (c.update(src + trim, trim, 0.1) != trim) held = false; }
+            CHECK(held);
+        }
+        {
+            // Convergence from ABOVE (hot source): from +16 LUFS
+            // observed it walks DOWN through zero and settles.
+            AT c; double trim = 20; const double src = -4.0;
+            for (int i = 0; i < 900; ++i) trim = c.update(src + trim, trim, 0.1);
+            CHECK(std::abs((src + trim) - AT::kTargetLufs) <= AT::kDeadbandDb + 1e-9);
+            CHECK(trim < 0.0);
+        }
+        {
+            // The confirm window: 1.9 s out of zone moves NOTHING
+            // (a song passage is not a level change); the tick that
+            // crosses 2.0 s takes the first slew-capped step.
+            AT c; double trim = 5;
+            for (int i = 0; i < 19; ++i) trim = c.update(-30.0, trim, 0.1);
+            CHECK(trim == 5.0);
+            CHECK(c.confirming()); // timer is running (out-of-zone persistence accrues)
+            double t2 = c.update(-30.0, trim, 0.1);
+            CHECK(t2 > 5.0 && t2 <= 5.0 + AT::kSlewDbPerSec * 0.1 + 1e-9);
+        }
+        {
+            // An in-zone blip RESETS the confirm timer: after it,
+            // another 1.9 s out of zone still moves nothing.
+            AT c; double trim = 0;
+            for (int i = 0; i < 19; ++i) trim = c.update(-30.0, trim, 0.1);
+            trim = c.update(-14.0, trim, 0.1);
+            CHECK(!c.confirming());
+            for (int i = 0; i < 19; ++i) trim = c.update(-30.0, trim, 0.1);
+            CHECK(trim == 0.0);
+        }
+        {
+            // Slew cap: even with a huge error and a fat dt, one
+            // tick never moves more than rate x dt.
+            AT c; double trim = 0;
+            for (int i = 0; i < 30; ++i) trim = c.update(-40.0, trim, 0.1);
+            double before = trim;
+            double after = c.update(-40.0, trim, 0.5);
+            CHECK(after > before);
+            CHECK(after - before <= AT::kSlewDbPerSec * 0.5 + 1e-9);
+        }
+        {
+            // Silence freeze: the engine's -120, a deep-quiet -80,
+            // and even a NaN observation all leave the trim exactly
+            // where it was — no hunting in a paused source. And the
+            // freeze resets the confirm timer: a loud return still
+            // needs the full 2 s before anything moves.
+            AT c; double trim = 7;
+            for (int i = 0; i < 100; ++i) { trim = c.update(-120.0, trim, 0.1); trim = c.update(-80.0, trim, 0.1); }
+            CHECK(trim == 7.0);
+            CHECK(c.update(std::nan(""), trim, 0.1) == 7.0);
+            for (int i = 0; i < 19; ++i) trim = c.update(-30.0, trim, 0.1);
+            CHECK(trim == 7.0);
+        }
+        {
+            // Clamps: an unreachable target parks the trim AT the
+            // clamp and it sits there — no oscillation, no drift.
+            AT c; double trim = 30;
+            for (int i = 0; i < 300; ++i) trim = c.update(-49.9, trim, 0.1); // wants ~+66
+            CHECK(trim == 48.0);
+            for (int i = 0; i < 50; ++i) trim = c.update(-49.9, trim, 0.1);
+            CHECK(trim == 48.0);
+            AT c2; double t2 = -30;
+            for (int i = 0; i < 300; ++i) t2 = c2.update(30.0, t2, 0.1); // wants ~-74
+            CHECK(t2 == -48.0);
+        }
+        {
+            // Deadband hold from the start: an in-zone level never
+            // moves the trim at all; and no dt, no movement.
+            AT c; double trim = 3;
+            for (int i = 0; i < 200; ++i) trim = c.update(-13.0, trim, 0.1);
+            CHECK(trim == 3.0);
+            CHECK(c.update(-30.0, 3.0, 0.0) == 3.0);
+        }
+        {
+            // --- app-source pins for the wiring (v0.28.4 pattern).
+            auto readApp = [](const char* rel) {
+                std::string src;
+                const std::string base(rel);
+                const char* prefixes[] = { "", "../", "../../" };
+                for (auto* pre : prefixes) {
+                    std::FILE* fh = std::fopen((std::string(pre) + base).c_str(), "rb");
+                    if (!fh) continue;
+                    char chunk[8192]; std::size_t n;
+                    while ((n = std::fread(chunk, 1, sizeof chunk, fh)) > 0) src.append(chunk, n);
+                    std::fclose(fh);
+                    if (!src.empty()) break;
+                }
+                return src;
+            };
+            const std::string setH = readApp("app/Source/Settings.h");
+            const std::string pioH = readApp("app/Source/PresetIO.h");
+            const std::string mcH  = readApp("app/Source/MainComponent.h");
+            const std::string mcC  = readApp("app/Source/MainComponent.cpp");
+            if (setH.empty() || pioH.empty() || mcH.empty() || mcC.empty()) {
+                std::printf("v0.30.0 app-source pins SKIPPED (app sources not reachable from CWD)\n");
+            } else {
+                CHECK(setH.find("\"Auto Trim (finds the right trim, then holds it)\"") != std::string::npos);
+                CHECK(setH.find("st->autoTrimEnabled = false") != std::string::npos); // Settings drag = manual override
+                CHECK(pioH.find("set(\"autoTrim\"") != std::string::npos);
+                CHECK(pioH.find("gb(\"autoTrim\"") != std::string::npos);
+                CHECK(mcH.find("trimAutoBtn_") != std::string::npos);
+                CHECK(mcC.find("autoTrim_.update(engine.loudnessShortTerm()") != std::string::npos);
+                CHECK(mcC.find("engine.state.autoTrimEnabled = trimAutoBtn_.getToggleState()") != std::string::npos);
+                CHECK(mcC.find("engine.state.autoTrimEnabled = false") != std::string::npos); // bar drag = manual override
             }
         }
     }

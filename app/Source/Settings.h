@@ -329,7 +329,9 @@ public:
             }
             note("Pinned app: MeterBar hears ONLY that app, attached whenever it runs. While it is not running the meters wait in silence — pinned mode never falls back to another app or the system mix. The pin is saved and survives restarts.");
             soundSourceCombo();
-            slider("Trim dB (-48..+48)", -48.0, 48.0, st->trimDb, [&](double v){ st->trimDb = (float)v; }); // v0.20.3: range doubled (Jackson's ask — a larger input trim)
+            slider("Trim dB (-48..+48)", -48.0, 48.0, st->trimDb, [&](double v){ st->trimDb = (float)v; st->autoTrimEnabled = false; }); // v0.20.3: range doubled (Jackson's ask — a larger input trim); v0.30.0: a manual drag turns Auto Trim OFF — manual always wins
+            toggle("Auto Trim (finds the right trim, then holds it)", st->autoTrimEnabled, [&](bool b){ st->autoTrimEnabled = b; }); // v0.30.0: the same toggle as the bar's Auto button
+            note("Auto Trim watches the short-term loudness and gently steers the trim until it sits at -14 LUFS, then holds it there — it does not ride the music. It re-settles only if the level moves away and stays away (a new source, a lasting change). Silence freezes it, and dragging the trim yourself turns it off.");
             combo("Channel Pair", {"Pair 1 (ch 1-2)","Pair 2 (ch 3-4)","Pair 3 (ch 5-6)","Pair 4 (ch 7-8)"}, st->routingPair,
                   [&](int v){ st->routingPair = v; });
             combo("Routing Ch 1", {"1","2","3","4","5","6","7","8"}, st->routingCh1, [&](int v){ st->routingCh1 = v; });

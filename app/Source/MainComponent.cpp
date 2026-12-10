@@ -129,8 +129,22 @@ MainComponent::MainComponent() {
     trimSlider_.setValue(engine.state.trimDb, juce::dontSendNotification);
     trimSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     trimSlider_.setTooltip("Input trim (dB) — the same setting as Settings > Audio Source > Trim dB; drag to trim the meters' input");
-    trimSlider_.onValueChange = [this]{ engine.state.trimDb = (float)trimSlider_.getValue(); };
+    trimSlider_.onValueChange = [this]{
+        engine.state.trimDb = (float)trimSlider_.getValue();
+        engine.state.autoTrimEnabled = false; // v0.30.0: a manual drag turns Auto Trim OFF — manual always wins. This callback fires only on user interaction (the state mirror below uses dontSendNotification), so the controller's own steering never trips it.
+    };
     addAndMakeVisible(trimSlider_);
+    // v0.30.0: the AUTO button in the trim cluster (Jackson's ask) —
+    // a toggle for the same PresetState::autoTrimEnabled the
+    // Settings toggle writes. The frame timer mirrors state ->
+    // button (so a Settings toggle or a manual-override turn-off
+    // shows here at once); the click writes the state.
+    trimAutoBtn_.setButtonText("Auto");
+    trimAutoBtn_.setClickingTogglesState(true);
+    trimAutoBtn_.setToggleState(engine.state.autoTrimEnabled, juce::dontSendNotification);
+    trimAutoBtn_.setTooltip("Auto Trim — finds the right trim for this source, settles there and holds it; dragging the trim yourself turns it off");
+    trimAutoBtn_.onClick = [this]{ engine.state.autoTrimEnabled = trimAutoBtn_.getToggleState(); };
+    addAndMakeVisible(trimAutoBtn_);
     // v0.20.0 (k): family LINK toggle + client wiring. Geometry leads
     // via notifyWindowGeometryChanged. v0.2.1: the settings feed is
     // wired too (see onChanged below) — MeterBar was the only bar not
@@ -437,6 +451,10 @@ void MainComponent::applyTheme() {
     trimSlider_.setColour(juce::Slider::thumbColourId, theme.accent);
     trimSlider_.setColour(juce::Slider::trackColourId, theme.dim.withAlpha(0.55f));
     trimSlider_.setColour(juce::Slider::backgroundColourId, theme.deepest);
+    trimAutoBtn_.setColour(juce::TextButton::buttonColourId, theme.deepest); // v0.30.0: the Auto toggle wears the theme too
+    trimAutoBtn_.setColour(juce::TextButton::buttonOnColourId, theme.accent);
+    trimAutoBtn_.setColour(juce::TextButton::textColourOffId, theme.dim);
+    trimAutoBtn_.setColour(juce::TextButton::textColourOnId, theme.deepest);
     for (auto* b : { &recBtn, &pauseBtn, &settingsBtn, &burgerBtn, &linkBtn }) {
         b->setColour(juce::TextButton::buttonColourId, theme.panel);
         b->setColour(juce::TextButton::buttonOnColourId, theme.deepest);
@@ -885,11 +903,12 @@ void MainComponent::resized() {
         // strip can spare ~190 px; narrower than that the cluster
         // hides rather than crushing the hint / update surfaces
         // (the Settings slider remains the trim editor there).
-        if (bar.getWidth() >= 190) {
+        if (bar.getWidth() >= 215) { // v0.30.0: the cluster grew by the Auto button (30 + 130 + 44 + slack)
             trimLabel_.setBounds(bar.removeFromLeft(30));
             trimSlider_.setBounds(bar.removeFromLeft(130).reduced(0, 4));
-            trimLabel_.setVisible(true); trimSlider_.setVisible(true);
-        } else { trimLabel_.setVisible(false); trimSlider_.setVisible(false); }
+            trimAutoBtn_.setBounds(bar.removeFromLeft(44).reduced(0, 4));
+            trimLabel_.setVisible(true); trimSlider_.setVisible(true); trimAutoBtn_.setVisible(true);
+        } else { trimLabel_.setVisible(false); trimSlider_.setVisible(false); trimAutoBtn_.setVisible(false); }
         // v0.19.2: the update indicator takes a slice of the leftover
         // middle strip (where the hint label lives) — only while lit.
         if (updateAvailable) { updateBtn.setBounds(bar.removeFromLeft(78)); updateBtn.setVisible(true); }
@@ -898,7 +917,7 @@ void MainComponent::resized() {
     } else {
         for (auto* b : { &recBtn, &pauseBtn, &settingsBtn, &burgerBtn }) b->setVisible(false);
         logoLabel.setVisible(false); versionLabel.setVisible(false); hintLabel.setVisible(false);
-        trimLabel_.setVisible(false); trimSlider_.setVisible(false); // v0.28.6: no toolbar, no trim cluster
+        trimLabel_.setVisible(false); trimSlider_.setVisible(false); trimAutoBtn_.setVisible(false); // v0.28.6: no toolbar, no trim cluster
         updateBtn.setVisible(false);
     }
     if (st.showToolbar) for (auto* b : { &recBtn, &pauseBtn, &settingsBtn, &burgerBtn }) b->setVisible(true);
@@ -1614,6 +1633,30 @@ void MainComponent::timerCallback() {
     if (!trimSlider_.isMouseButtonDown()
         && std::abs(trimSlider_.getValue() - (double)engine.state.trimDb) > 0.001)
         trimSlider_.setValue(engine.state.trimDb, juce::dontSendNotification);
+    // v0.30.0 AUTO TRIM: while the setting is on and audio is
+    // running, step the core matcher on the engine's short-term
+    // LUFS (post-trim, 3 s window — already a slow average) and
+    // store its verdict into the SAME trimDb the mirror above just
+    // synced, so both trim surfaces show where it settled (the
+    // mirror runs first, so a steering step shows on the NEXT tick
+    // — one frame behind, invisible at these slew rates). A fresh
+    // enable resets the matcher, so its confirm window starts
+    // clean. Paused = no stepping: the loudness value is stale
+    // then, and a settler has no business moving a paused bar.
+    if (engine.state.autoTrimEnabled && !engine.paused.load()) {
+        if (!autoTrimWasOn_) { autoTrim_.reset(); lastAutoTrimMs_ = 0; }
+        const double dtAt = lastAutoTrimMs_ > 0
+            ? std::min(0.25, std::max<juce::int64>(1, now - lastAutoTrimMs_) / 1000.0) : 1.0 / 60.0;
+        lastAutoTrimMs_ = now;
+        engine.state.trimDb = (float)autoTrim_.update(engine.loudnessShortTerm(), engine.state.trimDb, dtAt);
+    } else {
+        lastAutoTrimMs_ = 0;
+    }
+    autoTrimWasOn_ = engine.state.autoTrimEnabled;
+    // Mirror the Auto state into the bar button: Settings toggles
+    // and manual-override turn-offs land here within a frame.
+    if (trimAutoBtn_.getToggleState() != engine.state.autoTrimEnabled)
+        trimAutoBtn_.setToggleState(engine.state.autoTrimEnabled, juce::dontSendNotification);
     // v0.28.3: keep the crash handler's state snapshot current
     // (throttled — every ~90 frames) with the last state the app
     // can honestly know. The handler itself never formats; if the
