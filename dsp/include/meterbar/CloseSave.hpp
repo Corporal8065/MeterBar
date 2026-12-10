@@ -55,6 +55,7 @@ inline bool sameState(const PresetState& a, const PresetState& b) {
         && a.backgroundOpacity == b.backgroundOpacity
         && a.backgroundStyle == b.backgroundStyle
         && a.beatPulseEnabled == b.beatPulseEnabled
+        && a.pulseIntensity == b.pulseIntensity // v0.29.0
         && a.beatTimeSignature == b.beatTimeSignature
         && a.linkEnabled == b.linkEnabled
         && a.linkBackground == b.linkBackground

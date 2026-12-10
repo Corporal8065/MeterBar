@@ -18,6 +18,14 @@ static juce::File meterBarDocsDir() {
     return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("MeterBar");
 }
 static void openLogFolder() { auto dir = meterBarDocsDir(); dir.createDirectory(); dir.startAsProcess(); }
+// v0.29.0: one colour through the core beat-pulse modulation
+// (brightness + saturation swell, alpha untouched). Applied to the
+// FRAME theme's accents only — never to text colours.
+static juce::Colour pulseModulatedColour(juce::Colour c, float env) {
+    float r = c.getFloatRed(), g = c.getFloatGreen(), b = c.getFloatBlue();
+    meterbar::pulseModulateRgb(r, g, b, env);
+    return juce::Colour::fromFloatRGBA(r, g, b, c.getFloatAlpha());
+}
 // v0.28.4: WER HARVEST (family crash-log contract amendment,
 // 2026-11-03 ~14:08 PT). The in-process crash handler
 // (CrashHandler.h) NEVER fires for heap-corruption deaths — ntdll
@@ -832,7 +840,19 @@ void MainComponent::paint(juce::Graphics& g) {
     // layer instead (black base + blurred glow + particles) — module
     // panels still paint over it at the Background Opacity setting.
     if (engine.state.visualizerEnabled) drawVisualizerBackground(g);
-    else fillStyledBackground(g, getLocalBounds().toFloat(), engine.state.backgroundStyle, theme, bgOp);
+    else {
+        fillStyledBackground(g, getLocalBounds().toFloat(), engine.state.backgroundStyle, theme, bgOp);
+        // v0.29.0: the shared beat pulse tints the whole bar's
+        // background on the same shaped envelope as the modules —
+        // one flat accent wash, alpha riding frame.pulseEnv. (The
+        // visualizer path above is NOT tinted: Undertow already
+        // pulses under its own limiter; double-driving it would
+        // fight that safeguard.)
+        if (frame.pulseEnv > 0.01f) {
+            g.setColour(theme.accent.withAlpha(0.10f * frame.pulseEnv));
+            g.fillRect(getLocalBounds());
+        }
+    }
     if (engine.state.showToolbar) {
         g.setColour(theme.panel.withAlpha(bgOp)); g.fillRect(0, 0, getWidth(), 30);
         // v0.12: a thin palette-gradient strip under the toolbar — the icon
@@ -1622,6 +1642,35 @@ void MainComponent::timerCallback() {
     // excited window; she also stays excited while the short-term level
     // runs hot (above about -12 LUFS). Calm otherwise.
     frame.beatGlow = engine.beatLevel();
+    // v0.29.0: the SHARED beat pulse — the one shaped envelope every
+    // surface breathes with (Jackson, 2026-12-10: more pulsation,
+    // for colours and visual impact). Raw material is the BeatPulse
+    // envelope (its strength is onset-energy-derived, so hard hits
+    // swell harder), scaled by the Pulse intensity setting's gain,
+    // re-timed by the core PulseShaper on the real frame dt. The
+    // frame's theme copy is then RE-BASED from the live theme and
+    // its accents modulated by that envelope — re-based first, every
+    // tick, so the modulation can never compound across frames.
+    // Text colours are deliberately NOT modulated (readouts stay
+    // prominent and readable). The views add their own panel tint /
+    // border flare from frame.pulseEnv on top.
+    {
+        const double dtPulse = lastPulseMs_ > 0
+            ? std::min(0.1, std::max<juce::int64>(1, now - lastPulseMs_) / 1000.0) : 1.0 / 60.0;
+        lastPulseMs_ = now;
+        const float rawPulse = engine.state.beatPulseEnabled
+            ? engine.beatLevel() * meterbar::pulseGainForIntensity(engine.state.pulseIntensity) : 0.f;
+        frame.pulseEnv = pulseShaper_.update(rawPulse, dtPulse);
+        frame.theme = theme;
+        if (frame.pulseEnv > 0.001f) {
+            const float e = frame.pulseEnv;
+            frame.theme.accent  = pulseModulatedColour(frame.theme.accent, e);
+            frame.theme.accent2 = pulseModulatedColour(frame.theme.accent2, e);
+            for (int k = 0; k < 6; ++k)
+                frame.theme.moduleAccents[k] = pulseModulatedColour(frame.theme.moduleAccents[k], e);
+            frame.theme.border  = pulseModulatedColour(frame.theme.border, e * 0.5f);
+        }
+    }
     // BLK7 (DESIGN §7): pulse emit bookkeeping — on a fresh onset
     // whose level clears the UI Beat Pulse threshold (0.01, the
     // ModuleViews render gate), advance the host pulse seq.
@@ -1709,6 +1758,10 @@ void MainComponent::prepareFrame() {
     waveHist.pushBlock(bufL.data() + std::max(0, need - 512), bufR.data() + std::max(0, need - 512), 512,
                        st.waveCh1, st.waveCh2, st.waveHistory, st.linkedSpeed);
     frame.waveCh1 = waveHist.ch1(); frame.waveCh2 = waveHist.ch2();
+    // v0.29.0: the signed extremes ride along — the waveform view
+    // draws the actual trace from these, not peak bars.
+    frame.waveMin1 = waveHist.min1(); frame.waveMax1 = waveHist.max1();
+    frame.waveMin2 = waveHist.min2(); frame.waveMax2 = waveHist.max2();
     // v0.26.0: the auto-BPM grid, copied out of the engine for the
     // waveform / spectrogram / scope overlays. The overlay
     // timebases mirror the histories' own advance rules: the

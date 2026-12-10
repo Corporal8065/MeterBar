@@ -3621,7 +3621,7 @@ int main() {
             CHECK(ssA.find("RegisterWindowMessageW(L\"TaskbarCreated\")") != std::string::npos);
             CHECK(ssA.find("reregisterAfterShellRestart") != std::string::npos);
             // the version source of truth moved
-            CHECK(cmA.find("project(MeterBar VERSION 0.28.16") != std::string::npos);
+            CHECK(cmA.find("project(MeterBar VERSION 0.29.0") != std::string::npos);
         }
     }
 
@@ -3740,7 +3740,7 @@ int main() {
             // S1-B guard: remote link applies yield while stuck.
             CHECK(mcB.find("if (engine.state.stick) return;") != std::string::npos);
             // the version source of truth moved
-            CHECK(cmB.find("project(MeterBar VERSION 0.28.16") != std::string::npos);
+            CHECK(cmB.find("project(MeterBar VERSION 0.29.0") != std::string::npos);
         }
     }
 
@@ -4059,6 +4059,146 @@ int main() {
             CHECK(mhE.find("setStickImpl") != std::string::npos);
             CHECK(ddE.find("logStickToggle") != std::string::npos);
             CHECK(ddE.find("diagStickToggleRecord") != std::string::npos);
+        }
+    }
+
+    {
+        // --- v0.29.0: shared beat pulse (core) + true waveform trace
+        // (Jackson, 2026-12-10: "more pulsations — for colors and
+        // visual impact" + "an actual waveform and not bars").
+        // Intensity gain map + clamping at both ends.
+        CHECK(pulseGainForIntensity(0) == 0.0f);
+        CHECK(pulseGainForIntensity(1) == 0.45f);
+        CHECK(pulseGainForIntensity(2) == 1.0f);
+        CHECK(pulseGainForIntensity(3) == 1.7f);
+        CHECK(pulseGainForIntensity(-2) == 0.0f);
+        CHECK(pulseGainForIntensity(9) == 1.7f);
+        {
+            // Shaper: the frame-change clamp caps the first step at
+            // 0.18 (the attack alone wants ~0.43 in one 60 fps frame)
+            // — the anti-strobe guarantee, pinned.
+            PulseShaper ps;
+            float e1 = ps.update(1.0f, 1.0 / 60.0);
+            CHECK(e1 > 0.1f && e1 <= 0.18f + 1e-6f);
+            float prev = e1; bool mono = true, bounded = true;
+            for (int i = 0; i < 120; ++i) { float e = ps.update(1.0f, 1.0 / 60.0); if (e < prev - 1e-6f) mono = false; if (e < 0.f || e > 1.f) bounded = false; prev = e; }
+            CHECK(mono); CHECK(bounded);
+            CHECK(prev > 0.95f); // sustained full input saturates the envelope
+            for (int i = 0; i < 120; ++i) prev = ps.update(0.0f, 1.0 / 60.0);
+            CHECK(prev < 0.02f); // ~200 ms release tau: two seconds of silence settle it away
+            CHECK(ps.level() == prev);
+            ps.reset(); CHECK(ps.level() == 0.0f);
+            CHECK(ps.update(1.0f, 0.0) == 0.0f); // no dt, no movement
+            // Strength scaling: a half-strength onset peaks lower
+            // than a full one (the pulse is energy-driven, not a
+            // fixed blink).
+            PulseShaper pa, pb; float ea = 0, eb = 0;
+            for (int i = 0; i < 30; ++i) { ea = pa.update(0.4f, 1.0 / 60.0); eb = pb.update(1.0f, 1.0 / 60.0); }
+            CHECK(ea < eb);
+        }
+        {
+            // Colour modulation: identity at env 0; black stays
+            // black; white clamps; grey brightens WITHOUT tinting
+            // (no channel spread to push); a saturated colour's
+            // channel SPREAD grows with env (saturation) while its
+            // dominant channel brightens monotonically.
+            float r = 0.2f, g = 0.4f, b = 0.6f;
+            pulseModulateRgb(r, g, b, 0.0f);
+            CHECK(r == 0.2f && g == 0.4f && b == 0.6f);
+            r = 0; g = 0; b = 0; pulseModulateRgb(r, g, b, 1.0f);
+            CHECK(r == 0.f && g == 0.f && b == 0.f);
+            r = 1; g = 1; b = 1; pulseModulateRgb(r, g, b, 1.0f);
+            CHECK(r <= 1.f && g <= 1.f && b <= 1.f);
+            r = 0.5f; g = 0.5f; b = 0.5f; pulseModulateRgb(r, g, b, 1.0f);
+            CHECK(r > 0.5f && r == g && g == b);
+            float r1 = 0.6f, g1 = 0.2f, b1 = 0.2f, r2 = r1, g2 = g1, b2 = b1;
+            pulseModulateRgb(r1, g1, b1, 0.5f); pulseModulateRgb(r2, g2, b2, 1.0f);
+            CHECK(r1 > 0.6f && r2 >= r1);
+            CHECK((r1 - g1) > 0.4f && (r2 - g2) > (r1 - g1));
+        }
+        {
+            // Waveform history extremes: signed min/max per column,
+            // seeded at 0 (silence = exactly 0/0; a one-sided signal
+            // still spans from the centre), rotated and decayed
+            // exactly like the peaks.
+            WaveformHistory wh; wh.prepare(8);
+            float L[4] = { 0.5f, -0.25f, 0.1f, 0.0f }; float R[4] = { 0, 0, 0, 0 };
+            wh.pushBlock(L, R, 4, ChanSel::Left, ChanSel::Off, HistoryMode::Off, 0.0f);
+            CHECK(wh.ch1().back() == 0.5f);
+            CHECK(wh.max1().back() == 0.5f);
+            CHECK(wh.min1().back() == -0.25f);
+            float Z[4] = { 0, 0, 0, 0 };
+            wh.pushBlock(Z, R, 4, ChanSel::Left, ChanSel::Off, HistoryMode::Off, 0.0f);
+            CHECK(wh.min1().back() == 0.0f && wh.max1().back() == 0.0f);
+            CHECK(wh.max1()[6] == 0.5f && wh.min1()[6] == -0.25f);
+            WaveformHistory w2; w2.prepare(8);
+            float L2[3] = { 0.1f, 0.1f, 0.1f }; float R2[3] = { -0.8f, 0.3f, 0.0f };
+            w2.pushBlock(L2, R2, 3, ChanSel::Left, ChanSel::Right, HistoryMode::Off, 0.0f);
+            CHECK(w2.max2().back() == 0.3f); CHECK(w2.min2().back() == -0.8f);
+            CHECK(w2.max1().back() == 0.1f && w2.min1().back() == 0.0f);
+            WaveformHistory w3; w3.prepare(8);
+            w3.pushBlock(L, R, 4, ChanSel::Left, ChanSel::Off, HistoryMode::Fast, 0.0f);
+            w3.pushBlock(Z, R, 4, ChanSel::Left, ChanSel::Off, HistoryMode::Fast, 0.0f);
+            CHECK(std::abs(w3.max1()[6] - 0.5f * 0.94f) < 1e-6f);
+            CHECK(std::abs(w3.min1()[6] - (-0.25f * 0.94f)) < 1e-6f);
+        }
+        // Display curve + column span (the trace's pixel math).
+        CHECK(waveformDisplayAmp(0.0f) == 0.0f);
+        CHECK(waveformDisplayAmp(1.0f) == 1.0f);
+        CHECK(waveformDisplayAmp(-1.0f) == -1.0f);
+        CHECK(std::abs(waveformDisplayAmp(0.25f) - 0.5f) < 1e-6f);
+        CHECK(std::abs(waveformDisplayAmp(-0.25f) + 0.5f) < 1e-6f);
+        CHECK(waveformDisplayAmp(4.0f) == 1.0f);
+        {
+            float yt, yb;
+            waveformColumnSpan(-0.25f, 0.5f, 100.f, 40.f, yt, yb);
+            CHECK(std::abs(yt - (100.f - std::sqrt(0.5f) * 40.f)) < 1e-3f);
+            CHECK(std::abs(yb - 120.f) < 1e-3f);
+            CHECK(yt <= yb);
+            waveformColumnSpan(0.f, 0.f, 100.f, 40.f, yt, yb);
+            CHECK(yt == 100.f && yb == 100.f); // silence draws exactly on the centre line
+        }
+        {
+            // The setting itself: recipe default Normal (2), and the
+            // close-save dirty check sees an intensity change.
+            PresetState dflt;
+            CHECK(dflt.pulseIntensity == 2);
+            PresetState other = dflt; other.pulseIntensity = 3;
+            CHECK(!sameState(dflt, other));
+            CHECK(sameState(dflt, dflt));
+        }
+        {
+            // --- app-source pins for the wiring (v0.28.4 pattern).
+            auto readApp = [](const char* rel) {
+                std::string src;
+                const std::string base(rel);
+                const char* prefixes[] = { "", "../", "../../" };
+                for (auto* pre : prefixes) {
+                    std::FILE* fh = std::fopen((std::string(pre) + base).c_str(), "rb");
+                    if (!fh) continue;
+                    char chunk[8192]; std::size_t n;
+                    while ((n = std::fread(chunk, 1, sizeof chunk, fh)) > 0) src.append(chunk, n);
+                    std::fclose(fh);
+                    if (!src.empty()) break;
+                }
+                return src;
+            };
+            const std::string setH = readApp("app/Source/Settings.h");
+            const std::string pioH = readApp("app/Source/PresetIO.h");
+            const std::string mcH  = readApp("app/Source/MainComponent.cpp");
+            const std::string mvH  = readApp("app/Source/ModuleViews.h");
+            if (setH.empty() || pioH.empty() || mcH.empty() || mvH.empty()) {
+                std::printf("v0.29.0 app-source pins SKIPPED (app sources not reachable from CWD)\n");
+            } else {
+                CHECK(setH.find("\"Pulse intensity\"") != std::string::npos);
+                CHECK(pioH.find("set(\"pulseLevel\"") != std::string::npos);
+                CHECK(pioH.find("gi(\"pulseLevel\"") != std::string::npos);
+                CHECK(mcH.find("pulseShaper_.update") != std::string::npos);
+                CHECK(mcH.find("pulseGainForIntensity") != std::string::npos);
+                CHECK(mcH.find("frame.waveMin1 = waveHist.min1()") != std::string::npos);
+                CHECK(mvH.find("waveformColumnSpan") != std::string::npos);
+                CHECK(mvH.find("data->pulseEnv") != std::string::npos);
+            }
         }
     }
 

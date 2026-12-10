@@ -13,27 +13,64 @@ inline float selectChan(float l, float r, ChanSel c) {
 }
 class WaveformHistory {
 public:
-    void prepare(int columns = 512) { cols_ = columns; ch1_.assign(cols_,0.f); ch2_.assign(cols_,0.f); }
+    void prepare(int columns = 512) { cols_ = columns; ch1_.assign(cols_,0.f); ch2_.assign(cols_,0.f);
+        mn1_.assign(cols_,0.f); mx1_.assign(cols_,0.f); mn2_.assign(cols_,0.f); mx2_.assign(cols_,0.f); }
     // speed: linked speed 0..10 -> columns advanced per block push (scaled).
     void pushBlock(const float* L, const float* R, int n, ChanSel c1, ChanSel c2, HistoryMode hist, float linkedSpeed) {
         if (n <= 0) return;
         float peak1 = 0, peak2 = 0;
-        for (int i = 0; i < n; ++i) { peak1 = std::max(peak1, std::abs(selectChan(L[i],R[i],c1)));
-                                     if (c2 != ChanSel::Off) peak2 = std::max(peak2, std::abs(selectChan(L[i],R[i],c2))); }
+        // v0.29.0: the SIGNED per-column min/max ride along with the
+        // peaks — the waveform view draws the actual trace (Scope B
+        // of the pulse round), and a peak alone cannot draw one: it
+        // has no polarity. Same block statistic, same rotation, same
+        // history decay (toward 0 from both sides).
+        float lo1 = 0, hi1 = 0, lo2 = 0, hi2 = 0;
+        for (int i = 0; i < n; ++i) { float s1 = selectChan(L[i],R[i],c1);
+                                     peak1 = std::max(peak1, std::abs(s1));
+                                     lo1 = std::min(lo1, s1); hi1 = std::max(hi1, s1);
+                                     if (c2 != ChanSel::Off) { float s2 = selectChan(L[i],R[i],c2);
+                                         peak2 = std::max(peak2, std::abs(s2));
+                                         lo2 = std::min(lo2, s2); hi2 = std::max(hi2, s2); } }
         int steps = std::max(1, (int)std::lround(1 + linkedSpeed));
         for (int s = 0; s < steps; ++s) {
             std::rotate(ch1_.begin(), ch1_.begin()+1, ch1_.end()); std::rotate(ch2_.begin(), ch2_.begin()+1, ch2_.end());
+            std::rotate(mn1_.begin(), mn1_.begin()+1, mn1_.end()); std::rotate(mx1_.begin(), mx1_.begin()+1, mx1_.end());
+            std::rotate(mn2_.begin(), mn2_.begin()+1, mn2_.end()); std::rotate(mx2_.begin(), mx2_.begin()+1, mx2_.end());
             ch1_.back() = peak1; ch2_.back() = peak2;
+            mn1_.back() = lo1; mx1_.back() = hi1; mn2_.back() = lo2; mx2_.back() = hi2;
         }
         // History decay: Fast decays older columns toward 0 quickly, Slow gently.
         if (hist != HistoryMode::Off) {
             float decay = (hist == HistoryMode::Fast) ? 0.94f : 0.995f;
-            for (int i = 0; i < cols_-steps; ++i) { ch1_[i] *= decay; ch2_[i] *= decay; }
+            for (int i = 0; i < cols_-steps; ++i) { ch1_[i] *= decay; ch2_[i] *= decay;
+                mn1_[i] *= decay; mx1_[i] *= decay; mn2_[i] *= decay; mx2_[i] *= decay; }
         }
     }
     const std::vector<float>& ch1() const { return ch1_; } const std::vector<float>& ch2() const { return ch2_; }
+    // v0.29.0: signed per-column extremes (<= 0 and >= 0 by
+    // construction — the running min/max seed at 0, so a silent
+    // column is exactly 0/0 and a one-sided column still spans from
+    // the centre line, like the real signal does).
+    const std::vector<float>& min1() const { return mn1_; } const std::vector<float>& max1() const { return mx1_; }
+    const std::vector<float>& min2() const { return mn2_; } const std::vector<float>& max2() const { return mx2_; }
 private: int cols_ = 512; std::vector<float> ch1_, ch2_;
+    std::vector<float> mn1_, mx1_, mn2_, mx2_; // v0.29.0
 };
+// v0.29.0: the waveform's display curve — the SAME perceptual sqrt
+// the old peak bars used (mic-level material was invisible on a
+// linear scale), made sign-preserving so it can carry a real trace:
+// +0.25 -> +0.5, -0.25 -> -0.5, +-1 -> +-1, input clamped to +-1.
+inline float waveformDisplayAmp(float v) {
+    v = v < -1.f ? -1.f : (v > 1.f ? 1.f : v);
+    return v >= 0.f ? std::sqrt(v) : -std::sqrt(-v);
+}
+// v0.29.0: one waveform column's pixel span — the max maps above
+// the centre line, the min below it, both through the display
+// curve. yTop <= yBot always (max >= min by construction).
+inline void waveformColumnSpan(float mn, float mx, float midY, float halfH, float& yTop, float& yBot) {
+    yTop = midY - waveformDisplayAmp(mx) * halfH;
+    yBot = midY - waveformDisplayAmp(mn) * halfH;
+}
 // ---------- Spectrogram history ----------
 enum class Orientation { Horizontal, Vertical };
 class SpectrogramHistory {
@@ -257,4 +294,73 @@ private:
     double sr_ = 48000, baseline_ = 0, sinceOnset_ = 1e9, elapsed_ = 0, prevMs_ = 0;
     float pulse_ = 0; uint64_t onsetCount_ = 0;
 };
+// ---------- Shared beat pulse (v0.29.0) ----------
+// Jackson (2026-12-10): "more pulsations on the meter bar — for
+// colors and visual impact." Through v0.28.x the BeatPulse envelope
+// drove exactly one whisper (a 0.055-alpha panel tint in the view).
+// This is the shared beat bump the feel-fixes round queued: ONE
+// shaped envelope, computed once per UI frame in MainComponent from
+// BeatPulse::level() x the intensity gain, modulating the frame's
+// theme colours, the panel tints/borders and the window background
+// tint — every module breathes together, scaled by the onset's own
+// strength (BeatPulse strength is energy-derived, never a fixed
+// blink).
+// The intensity setting's gain map (PresetState::pulseIntensity):
+// 0 Off, 1 Subtle, 2 Normal (the default), 3 Strong. Out-of-range
+// values clamp to the ends.
+inline float pulseGainForIntensity(int intensity) {
+    switch (intensity < 0 ? 0 : (intensity > 3 ? 3 : intensity)) {
+        case 1: return 0.45f;
+        case 2: return 1.0f;
+        case 3: return 1.7f;
+        default: return 0.0f;
+    }
+}
+// Display-side envelope shaper. The raw BeatPulse envelope decays
+// with a ~120 ms tau on the AUDIO thread's block cadence; drawn
+// directly it reads as flicker at frame rate. The shaper re-times
+// it for the eye: fast attack (tau 30 ms — the swell lands ON the
+// beat), slow release (tau 200 ms — a settle, never a snap off),
+// output clamped 0..1, and a frame-change clamp in the family of
+// Undertow's limiter (the photosensitivity safeguard there): the
+// displayed value may move at most 0.18 per 60 fps frame, scaled
+// by the real dt, so even Strong at a high refresh rate cannot
+// strobe. dt-based throughout: Performance Mode's frame caps just
+// sample the same envelope more coarsely.
+class PulseShaper {
+public:
+    void reset() { env_ = 0; }
+    float update(float raw, double dtSec) {
+        if (dtSec <= 0) return env_;
+        const float target = raw < 0.f ? 0.f : (raw > 1.f ? 1.f : raw);
+        const double tau = target > env_ ? 0.030 : 0.200;
+        const double a = 1.0 - std::exp(-dtSec / tau);
+        float next = env_ + (float)((target - env_) * a);
+        const float maxDelta = 0.18f * (float)(dtSec * 60.0);
+        next = next < env_ - maxDelta ? env_ - maxDelta : (next > env_ + maxDelta ? env_ + maxDelta : next);
+        env_ = next < 0.f ? 0.f : (next > 1.f ? 1.f : next);
+        return env_;
+    }
+    float level() const { return env_; }
+private:
+    float env_ = 0;
+};
+// The colour half of the pulse, as pure math on normalised RGB:
+// brightness scales by (1 + 0.55*env) and each channel is pushed
+// away from the colour's own luma by (1 + 0.45*env) — colours get
+// BRIGHTER and MORE SATURATED on the beat, then settle back as env
+// decays. env 0 is the identity. Channels clamp to 0..1. Text
+// colours are never fed through this (readouts stay put — the
+// renderers modulate accents/tints only).
+inline void pulseModulateRgb(float& r, float& g, float& b, float env) {
+    const float e = env < 0.f ? 0.f : (env > 1.f ? 1.f : env);
+    if (e <= 0.f) return;
+    const float luma = 0.299f * r + 0.587f * g + 0.114f * b;
+    const float sat = 1.0f + 0.45f * e, bright = 1.0f + 0.55f * e;
+    auto chan = [&](float c) {
+        float v = (luma + (c - luma) * sat) * bright;
+        return v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+    };
+    r = chan(r); g = chan(g); b = chan(b);
+}
 } // namespace meterbar

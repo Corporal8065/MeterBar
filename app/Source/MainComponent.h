@@ -274,6 +274,7 @@ private:
     float linkSnapPal_[4] = { 0.f, 0.f, 0.f, 0.f };
     bool linkAllGeomSnapshot_ = false; juce::Rectangle<int> linkAllGeom_{};
     uint64_t pulseOnsetCount_ = 0; unsigned pulseSeq_ = 0; int pulseColour_ = 0; float pulseStrength_ = 0.f;
+    meterbar::PulseShaper pulseShaper_; juce::int64 lastPulseMs_ = 0; // v0.29.0: the shared beat-pulse envelope (core shaper), fed per UI tick with the real frame dt
     ScreenSpace screenSpace;                                      // v0.18: AppBar + arrange service (Windows-real, stub elsewhere)
     meterbar::ReserveMachine reserveMachine;                      // v0.18.1: event-driven dock/reserve decisions (hysteresis) — replaces the v0.18 ~4x/sec timer poll
     juce::int64 deferredSyncAtMs_ = 0;                            // v0.28.11: when the deferred re-sync is due (0 = disarmed); set by scheduleDeferredSync, honoured once in timerCallback

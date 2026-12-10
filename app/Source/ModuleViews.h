@@ -13,6 +13,8 @@ struct AnalysisData {
     std::vector<float> spectrumDb;           // smoothed + tilted dB per bin
     const meterbar::SpectrogramHistory* spectrogram = nullptr;
     std::vector<float> waveCh1, waveCh2;     // scrolling peak columns 0..1
+    std::vector<float> waveMin1, waveMax1, waveMin2, waveMax2; // v0.29.0: signed per-column extremes — the waveform draws the actual trace from these
+    float pulseEnv = 0;                      // v0.29.0: the shared beat-pulse envelope (core PulseShaper output, intensity gain already applied) 0..1
     std::vector<float> latestL, latestR;     // recent samples (scope / stereo)
     double loudDb = -120, peakLin = 0; meterbar::StereoFrame stereo;
     double loudDbL = -120, loudDbR = -120;   // v0.15: per-channel display levels for the vertical loudness bars
@@ -143,15 +145,23 @@ public:
         // and a header that wears the module's own accent: a colour dot +
         // the title in that accent (thin caps feel, bold 10pt).
         g.setColour(th.border); g.drawRoundedRectangle(r.reduced(0.5f), 6.f, 1.f);
-        // v0.16 Beat Pulse: a SUBTLE onset glow — a whisper of accent fill
-        // plus a slightly brighter border while the envelope is up. It
-        // never re-colours data and decays in ~120 ms by DSP design.
-        if (st.beatPulseEnabled && data->beatGlow > 0.01f) {
+        // v0.16 Beat Pulse, v0.29.0 STRENGTHENED (Jackson, 2026-12-10:
+        // "more pulsations — for colors and visual impact"): the panel
+        // now swells on the SHARED shaped envelope (data->pulseEnv —
+        // BeatPulse strength x the Pulse intensity setting, re-timed
+        // by the core PulseShaper: fast attack, ~200 ms settle,
+        // frame-change clamped so it can never strobe). The accent
+        // tint is ~3x the old whisper at full envelope and the border
+        // flares brighter and thicker; the frame's theme colours were
+        // already pulse-modulated by MainComponent, so the header,
+        // accents and traces below breathe with the same envelope.
+        // Readout TEXT is never modulated — numbers stay put.
+        if (st.beatPulseEnabled && data->pulseEnv > 0.01f) {
             auto acc0 = th.moduleAccent((int)kind);
-            g.setColour(acc0.withAlpha(0.055f * data->beatGlow));
+            g.setColour(acc0.withAlpha(0.16f * data->pulseEnv));
             g.fillRoundedRectangle(r.reduced(1.f), 6.f);
-            g.setColour(acc0.brighter(0.35f).withAlpha(0.5f * data->beatGlow));
-            g.drawRoundedRectangle(r.reduced(0.5f), 6.f, 1.4f);
+            g.setColour(acc0.brighter(0.5f).withAlpha(0.85f * data->pulseEnv));
+            g.drawRoundedRectangle(r.reduced(0.5f), 6.f, 1.f + 1.6f * data->pulseEnv);
         }
         juce::String title = kind == Kind::Spectrum ? "Spectrum" : kind == Kind::Spectrogram ? "Spectrogram" :
             kind == Kind::Waveform ? "Waveform" : kind == Kind::Loudness ? "Loudness" :
@@ -477,6 +487,36 @@ private:
     void drawWaveform(juce::Graphics& g, juce::Rectangle<float> p, const meterbar::PresetState& st) {
         auto& th = data->theme; int n = (int)data->waveCh1.size(); if (n == 0) return;
         float midY = p.getCentreY();
+        // v0.29.0 (Jackson, 2026-12-10: "can that be in an actual
+        // waveform and not bars?"): the view now draws the ACTUAL
+        // WAVEFORM — each column fills the span between the signal's
+        // real signed min and max in that column (core
+        // WaveformHistory min/max, mapped through the core's
+        // sign-preserving sqrt display curve), so contiguous columns
+        // form the continuous silhouette of the signal itself,
+        // asymmetric above/below the centre line exactly like the
+        // audio. The pre-v0.29.0 view filled a symmetric bar from
+        // the unsigned peak alone — bars, not a waveform. Per-column
+        // colour still follows the peak on the shared level-heat
+        // palette (v0.14), and the whole trace brightens with the
+        // shared beat pulse (v0.29.0). Cost is unchanged: one
+        // fillRect per pixel column per channel, exactly the bars'
+        // call count — the spans just have real tops and bottoms.
+        g.setColour(th.dim.withAlpha(0.5f)); g.drawLine(p.getX(), midY, p.getRight(), midY, 0.5f); // centre line, the scope's convention
+        const float halfH = p.getHeight() * 0.5f;
+        const bool haveMinMax = (int)data->waveMin1.size() == n && (int)data->waveMax1.size() == n;
+        const float pulseBright = 0.4f * data->pulseEnv;
+        // Channel 2 first (behind): its own silhouette in the module
+        // accent, replacing the old 2 px centre band.
+        if (!data->waveCh2.empty() && (int)data->waveMin2.size() == n && (int)data->waveMax2.size() == n) {
+            g.setColour(th.moduleAccent((int)Kind::Waveform).withAlpha(0.55f));
+            for (int x = 0; x < (int)p.getWidth(); ++x) {
+                int i = (int)((float)x / p.getWidth() * (n - 1));
+                float yTop, yBot;
+                meterbar::waveformColumnSpan(data->waveMin2[i], data->waveMax2[i], midY, halfH, yTop, yBot);
+                g.fillRect(p.getX() + x, yTop, 1.f, juce::jmax(1.f, yBot - yTop));
+            }
+        }
         for (int x = 0; x < (int)p.getWidth(); ++x) {
             int i = (int)((float)x / p.getWidth() * (n - 1));
             float v = juce::jlimit(0.f, 1.f, data->waveCh1[i]);
@@ -486,14 +526,17 @@ private:
             // (spectrumHeat) instead of the palette gradient — a loud
             // column now climbs violet -> teal -> green -> yellow ->
             // orange -> red with its peak, like every other trace module.
-            auto c = levelHeat(std::sqrt(v)); g.setColour(c);
-            // Perceptual (sqrt) height: mic-level peaks (~-25 dB = 0.06 linear)
-            // were a 1-2 px line on a linear scale and looked dead next to the
-            // dB-scaled spectrum. Sqrt makes quiet sources visible (field fix).
-            float h = juce::jmax(1.f, std::sqrt(v) * p.getHeight() * 0.5f);
-            g.fillRect(p.getX() + x, midY - h, 1.f, h * 2);
-            if (!data->waveCh2.empty()) { float v2 = data->waveCh2[i]; g.setColour(th.moduleAccent((int)Kind::Waveform).withAlpha(0.85f));
-                float h2 = juce::jmax(1.f, std::sqrt(juce::jlimit(0.f, 1.f, v2)) * p.getHeight() * 0.5f); g.fillRect(p.getX() + x, midY - h2, 1.f, 2.f); }
+            auto c = levelHeat(std::sqrt(v));
+            if (pulseBright > 0.01f) c = c.brighter(pulseBright);
+            g.setColour(c);
+            float yTop, yBot;
+            if (haveMinMax) {
+                meterbar::waveformColumnSpan(data->waveMin1[i], data->waveMax1[i], midY, halfH, yTop, yBot);
+            } else { // no extremes in the frame (cannot happen via MainComponent; keeps the view total)
+                float h = juce::jmax(1.f, std::sqrt(v) * halfH);
+                yTop = midY - h; yBot = midY + h;
+            }
+            g.fillRect(p.getX() + x, yTop, 1.f, juce::jmax(1.f, yBot - yTop));
         }
         // v0.26.0: the auto-BPM beat grid over the waveform (Jackson,
         // 2026-11-02). The history's timebase is columns advancing

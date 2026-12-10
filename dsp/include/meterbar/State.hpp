@@ -71,6 +71,7 @@ struct PresetState {
     // Pastel is appended (value 3) as the Anime theme's paired background.
     BackgroundStyle backgroundStyle = BackgroundStyle::MidnightKids;
     bool beatPulseEnabled = true;          // v0.16: onset-reactive border glow, default ON in the Default recipe (subtle)
+    int pulseIntensity = 2;                // v0.29.0 (APPENDED beside beatPulseEnabled): the shared beat pulse's strength — 0 = Off, 1 = Subtle, 2 = Normal, 3 = Strong (core pulseGainForIntensity maps it to a gain). DEFAULT 2: Jackson's ask (2026-12-10) is MORE pulsation than the v0.16 whisper, so Normal is the recipe. beatPulseEnabled stays the master switch; intensity 0 also silences the pulse. A saved pulseLevel loads over this and is never rewritten by it.
     int beatTimeSignature = 0;             // v0.26.0: auto-BPM downbeat marking meter — 0 = 4/4, 1 = 3/4, 2 = 6/8; switched from the chip at the waveform's bottom-right, drives the core BeatTracker's meter
     // v0.20.0 (item l): visualizer background mode — the pure model is
     // meterbar::Visualizer (Visualizer.hpp); these are its palette

@@ -241,7 +241,10 @@ public:
             slider("Background Opacity % (15-100)", 15.0, 100.0, st->backgroundOpacity * 100.0,
                    [&](double v){ st->backgroundOpacity = (float)(v / 100.0); });
             note("Below 100 the desktop shows through the module backgrounds (traces and text stay solid). Translucency only — no background blur in this build.");
-            toggle("Beat Pulse (subtle glow on beats)", st->beatPulseEnabled, [&](bool b){ st->beatPulseEnabled = b; });
+            toggle("Beat Pulse (colour pulse on beats)", st->beatPulseEnabled, [&](bool b){ st->beatPulseEnabled = b; });
+            combo("Pulse intensity", {"Off","Subtle","Normal","Strong"},
+                  st->pulseIntensity, [&](int v){ st->pulseIntensity = v; }); // v0.29.0
+            note("Pulse (v0.29.0): on each beat the module colours, borders and the bar's background tint swell in brightness and saturation — scaled by how hard the hit lands — then settle smoothly. Text and readouts never pulse, so numbers stay readable. Off (here or via the toggle) stops the pulse entirely.");
             toggle("Visualizer background (particles + rainbow bursts, v0.20.0)", st->visualizerEnabled, [&](bool b){ st->visualizerEnabled = b; });
             combo("Visualizer style", {"Bubbles (particles)", "Lines (flowing ribbons)", "Field (wandering vortices)", "Undertow (five-band field)"}, st->visualizerStyle, [&](int v){ st->visualizerStyle = v; }); // v0.21.5: Jackson's second style, beside the toggle; v0.25.0: Field added; v0.28.0: Undertow (the visualizer council's design) added
             toggle("Link background (share style, opacity and visualizer with linked bars)", st->linkBackground, [&](bool b){ st->linkBackground = b; if (onBgLinkToggled) onBgLinkToggled(); });
